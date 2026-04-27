@@ -1,0 +1,99 @@
+{
+  "theme": "dark",
+  "archetype": "4_swiss_high_contrast",
+  "archetype_description": "Swiss & High-Contrast (OLED Dark Mode). Designed for elite financial applications, prioritizing pure black backgrounds, extreme data clarity, and vibrant semantic colors (neon green/red) for immediate cognitive recognition of gains and losses.",
+  "colors": {
+    "background": {
+      "primary": "#000000",
+      "secondary": "#0A0B0D",
+      "surface": "#141519",
+      "surface_elevated": "#1C1D22"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#8A8D9B",
+      "tertiary": "#5D6170",
+      "inverse": "#000000"
+    },
+    "semantic": {
+      "gain": "#00C805",
+      "gain_subtle": "rgba(0, 200, 5, 0.15)",
+      "loss": "#FF5000",
+      "loss_subtle": "rgba(255, 80, 0, 0.15)",
+      "warning": "#FFB300",
+      "info": "#007AFF"
+    },
+    "border": {
+      "default": "#22252D",
+      "focus": "#FFFFFF"
+    }
+  },
+  "typography": {
+    "primary_font": "Outfit",
+    "secondary_font": "Manrope",
+    "rules": {
+      "h1_hero": "Outfit, text-4xl (32px), font-bold, tracking-tight, text-white (e.g. Portfolio Balance)",
+      "h2_section": "Outfit, text-2xl (24px), font-semibold, tracking-tight, text-white",
+      "ticker_symbol": "Outfit, text-lg (18px), font-bold, tracking-widest, uppercase",
+      "price_large": "Outfit, text-3xl (28px), font-medium, tracking-tighter",
+      "body_base": "Manrope, text-base (16px), font-normal, text-secondary",
+      "label_small": "Manrope, text-sm (14px), font-medium, text-tertiary, tracking-wide",
+      "greeks_value": "Outfit, text-sm (14px), font-semibold"
+    }
+  },
+  "spacing_and_layout": {
+    "screen_padding": "px-4 (16px) or px-6 (24px) for main layouts",
+    "card_padding": "p-4 (16px) to p-5 (20px)",
+    "gap_standard": "gap-4 (16px)",
+    "gap_dense": "gap-2 (8px)",
+    "border_radius": {
+      "card": "rounded-2xl (16px)",
+      "button": "rounded-full (9999px)",
+      "pill": "rounded-full (9999px)",
+      "sheet": "rounded-t-3xl (24px)"
+    },
+    "navigation": "Bottom tab bar must have a blurred background (if using Expo BlurView) or pure black #000000 with a 1px top border #22252D. No labels on unselected tabs, icon only for minimal look."
+  },
+  "components": {
+    "buttons": {
+      "primary_action": "Height 56px (h-14), 100% width, pure semantic color (Green for Buy/Call, Red for Sell/Put), Text color Black (#000000) for high contrast.",
+      "secondary_action": "Height 56px, background #141519, border 1px solid #22252D, text white."
+    },
+    "cards": {
+      "market_indices": "Horizontal scroll view. Cards have background #141519, 16px padding, width around 140px. Contains Ticker, Price, and % Change in Green/Red.",
+      "strategy_templates": "Vertical list. Background #141519, displaying strategy name, minimal visual icon (e.g. Bull Call Spread), and risk/reward profile tags."
+    },
+    "option_chain": {
+      "layout": "Dense tabular layout. Use alternating row colors (transparent and #0A0B0D) for readability. Strike price centered. Calls on left, Puts on right (if horizontal) or switchable via segmented control."
+    },
+    "svg_charts": {
+      "payoff_diagram": "Use react-native-svg. The zero-line is stroke #22252D. The profit curve is stroke #00C805. The loss curve is stroke #FF5000. Add SVG DropShadow or a LinearGradient fill under the curve fading to transparent at the zero-line to create a glow effect."
+    },
+    "badges_and_urgency": {
+      "pill": "Small rounded-full containers, px-3 py-1. Background is subtle semantic color (15% opacity), text is full semantic color (e.g., Warning Yellow for 'Roll Suggested')."
+    }
+  },
+  "motion_and_interaction": {
+    "lists": "Use FlatList with subtle entry animations if possible.",
+    "buttons": "Apply ActiveOpacity=0.7 on TouchableOpacity or use Pressable with scale down to 0.98 on press.",
+    "modals": "Use BottomSheet components for Price Alerts creation, Strategy Builder details, and What-if Scenarios instead of full-screen modals to keep context."
+  },
+  "accessibility_and_testing": {
+    "test_ids": "Every interactive element (Touchable, Pressable, Button, TextInput) MUST have a testID attribute (React Native equivalent of data-testid). Use kebab-case, e.g., testID=\"dashboard-tab\" or testID=\"buy-call-button\".",
+    "contrast": "Ensure pure black text is used on vibrant green/red buttons to maintain APCA readability."
+  },
+  "media": {
+    "image_urls": [],
+    "instructions": "This is a data-heavy financial app. Rely purely on typography, geometric shapes, SVG charts, and semantic colors. Do not use generic stock images. Icons should be sharp, minimalist (e.g. Lucide-react-native or Phosphor)."
+  },
+  "instructions_to_main_agent": [
+    "This is an Expo React Native application. Do NOT use HTML/DOM elements like div, span, or web Shadcn/UI.",
+    "Use standard React Native components (View, Text, TouchableOpacity, ScrollView, FlatList) and React Native StyleSheet or NativeWind.",
+    "If using NativeWind, map the design guidelines to Tailwind classes like bg-[#000000], text-[#00C805], rounded-full, etc.",
+    "For the SVG Payoff Diagram, use react-native-svg to draw the multi-leg strategy lines (profit/loss curve). Color the line green above the breakeven (Y>0) and red below (Y<0).",
+    "Greeks (Delta, Gamma, Theta, Vega) should be displayed in a clean 2x2 grid on the Analysis and Manage screens.",
+    "Implement the 'Dark/Light Theme Toggle' in the Profile, but default entirely to Dark Mode. The design specs provided are optimized for OLED Dark Mode.",
+    "Use Expo Vector Icons (e.g. Feather or Ionicons) or lucide-react-native for all iconography.",
+    "Assign testID to all touchable elements for automated testing."
+  ]
+}
