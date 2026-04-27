@@ -41,11 +41,15 @@ Pro-grade options strategy lab on mobile. Build, analyze, manage, and alert — 
 ```
 
 ## Backend API
-- **Auth**: `/api/auth/{register,login,me,preferences}` — Bearer token
+- **Auth**: `/api/auth/{register,login,google-session,me,preferences}` — Bearer token
 - **Watchlist**: `/api/watchlist` (GET/POST/DELETE)
 - **Strategies**: `/api/strategies` (GET/POST/GET-by-id/DELETE)
 - **Trades**: `/api/trades` (GET/POST/PUT/DELETE)
 - **Alerts**: `/api/alerts` (GET/POST/PUT/DELETE)
+
+### Google OAuth (Emergent Auth)
+- Frontend: `expo-web-browser.openAuthSessionAsync(authUrl, returnUrl)` opens Google login in a system browser/SFAuthenticationSession; on web the page does a top-level redirect and the app's index route exchanges `#session_id=` on return.
+- Backend: `POST /api/auth/google-session { session_id }` — server calls `https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data` with `X-Session-ID`, upserts user (linked by email), returns same `{ user, access_token }` shape as JWT login.
 
 ## Features Delivered
 1. ✅ JWT auth, register/login, AsyncStorage persistence

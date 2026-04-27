@@ -9,6 +9,7 @@ import logging
 import uuid
 import bcrypt
 import jwt
+import httpx
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Any, Dict
 
@@ -16,6 +17,8 @@ from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
+
+EMERGENT_AUTH_SESSION_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data"
 
 # MongoDB connection
 mongo_url = os.environ['MONGO_URL']
@@ -208,6 +211,65 @@ async def login(payload: LoginIn):
     user = await db.users.find_one({"email": email})
     if not user or not verify_password(payload.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    token = create_access_token(user["id"], email)
+    return {"user": to_user_out(user), "access_token": token}
+
+
+class GoogleSessionIn(BaseModel):
+    session_id: str
+
+
+@api_router.post("/auth/google-session", response_model=AuthOut)
+async def google_session(payload: GoogleSessionIn):
+    """Exchange an Emergent Auth session_id for our own JWT.
+
+    Flow: client opens https://auth.emergentagent.com/?redirect=<returnUrl> in a
+    WebBrowser; after Google sign-in user lands at <returnUrl>#session_id=...
+    Client sends that session_id here, we resolve it server-side, upsert the
+    user (linked by email — works alongside JWT email/password auth), and
+    return the same { user, access_token } shape.
+    """
+    if not payload.session_id.strip():
+        raise HTTPException(status_code=400, detail="session_id required")
+    try:
+        async with httpx.AsyncClient(timeout=15) as cx:
+            r = await cx.get(EMERGENT_AUTH_SESSION_URL, headers={"X-Session-ID": payload.session_id})
+        if r.status_code != 200:
+            raise HTTPException(status_code=401, detail="Invalid Google session")
+        data = r.json()
+    except httpx.HTTPError as e:
+        logger.error(f"Emergent auth fetch failed: {e}")
+        raise HTTPException(status_code=502, detail="Auth provider unreachable")
+
+    email = (data.get("email") or "").lower().strip()
+    name = (data.get("name") or email.split("@")[0]).strip()
+    if not email:
+        raise HTTPException(status_code=400, detail="No email in Google session")
+
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        # Link Google to the existing account (preserve password_hash if any)
+        await db.users.update_one(
+            {"id": existing["id"]},
+            {"$set": {"name": name, "google_linked": True, "picture": data.get("picture")}},
+        )
+        user = await db.users.find_one({"id": existing["id"]}, {"_id": 0, "password_hash": 0})
+    else:
+        user_id = str(uuid.uuid4())
+        new_doc = {
+            "id": user_id,
+            "email": email,
+            "name": name,
+            "password_hash": "",  # Google-only user, cannot login with password
+            "role": "user",
+            "google_linked": True,
+            "picture": data.get("picture"),
+            "preferences": {"default_expiration_days": 30, "risk_tolerance": "moderate", "theme": "dark"},
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.users.insert_one(new_doc)
+        user = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+
     token = create_access_token(user["id"], email)
     return {"user": to_user_out(user), "access_token": token}
 

@@ -10,18 +10,20 @@ import {
   ActivityIndicator,
   ScrollView,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { useAuth } from '../src/contexts/AuthContext';
 import { useTheme } from '../src/contexts/ThemeContext';
 
 export default function LoginScreen() {
-  const { login, loading } = useAuth();
+  const { login, loginWithGoogle, loading } = useAuth();
   const { colors } = useTheme();
   const router = useRouter();
   const [email, setEmail] = useState('admin@options.app');
   const [password, setPassword] = useState('Admin123!');
   const [error, setError] = useState<string | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
 
   const handleLogin = async () => {
     setError(null);
@@ -30,6 +32,19 @@ export default function LoginScreen() {
       router.replace('/(tabs)/dashboard');
     } catch (e: any) {
       setError(e?.message || 'Login failed');
+    }
+  };
+
+  const handleGoogle = async () => {
+    setError(null);
+    setGoogleLoading(true);
+    try {
+      await loginWithGoogle();
+      router.replace('/(tabs)/dashboard');
+    } catch (e: any) {
+      setError(e?.message || 'Google sign-in failed');
+    } finally {
+      setGoogleLoading(false);
     }
   };
 
@@ -97,6 +112,29 @@ export default function LoginScreen() {
               )}
             </TouchableOpacity>
 
+            <View style={styles.dividerWrap}>
+              <View style={[styles.divider, { backgroundColor: colors.border }]} />
+              <Text style={[styles.dividerText, { color: colors.textTertiary }]}>OR</Text>
+              <View style={[styles.divider, { backgroundColor: colors.border }]} />
+            </View>
+
+            <TouchableOpacity
+              testID="login-google-button"
+              onPress={handleGoogle}
+              disabled={googleLoading}
+              activeOpacity={0.7}
+              style={[styles.googleBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            >
+              {googleLoading ? (
+                <ActivityIndicator color={colors.text} />
+              ) : (
+                <>
+                  <Ionicons name="logo-google" size={18} color={colors.text} />
+                  <Text style={[styles.googleText, { color: colors.text }]}>Continue with Google</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
             <TouchableOpacity
               testID="go-to-register-button"
               onPress={() => router.push('/register')}
@@ -138,6 +176,20 @@ const styles = StyleSheet.create({
     marginTop: 28,
   },
   primaryText: { color: '#000', fontSize: 16, fontWeight: '800' },
+  dividerWrap: { flexDirection: 'row', alignItems: 'center', marginTop: 20, gap: 10 },
+  divider: { flex: 1, height: 1 },
+  dividerText: { fontSize: 11, fontWeight: '700', letterSpacing: 1.5 },
+  googleBtn: {
+    height: 56,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 16,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 10,
+  },
+  googleText: { fontSize: 15, fontWeight: '700' },
   secondary: { marginTop: 20, alignItems: 'center' },
   secondaryText: { fontSize: 14 },
 });

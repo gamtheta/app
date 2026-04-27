@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as WebBrowser from 'expo-web-browser';
+import { Platform } from 'react-native';
 import { api, TOKEN_KEY, formatApiError } from '../lib/api';
 import { User } from '../types';
 
@@ -8,6 +10,7 @@ interface AuthState {
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string, name: string) => Promise<void>;
+  loginWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   updatePreferences: (prefs: Partial<NonNullable<User['preferences']>>) => Promise<void>;
 }
@@ -66,6 +69,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   };
 
+  // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+  const loginWithGoogle = async () => {
+    setLoading(true);
+    try {
+      // Use the public preview URL as the OAuth return URL.
+      // expo-web-browser closes when the user lands on a URL that starts with returnUrl.
+      const backendUrl = process.env.EXPO_PUBLIC_BACKEND_URL;
+      if (!backendUrl) throw new Error('Backend URL not configured');
+      const returnUrl = backendUrl; // landing page on our preview domain
+      const authUrl = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(returnUrl)}`;
+
+      let resultUrl: string | null = null;
+
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        // On web preview, do a top-level redirect; the AuthCallback route will
+        // handle the returned hash. We resolve the promise once redirect happens.
+        window.location.href = authUrl;
+        return;
+      } else {
+        const result = await WebBrowser.openAuthSessionAsync(authUrl, returnUrl, {
+          showInRecents: true,
+        });
+        if (result.type !== 'success' || !result.url) {
+          throw new Error('Sign-in cancelled');
+        }
+        resultUrl = result.url;
+      }
+
+      // Parse session_id from URL fragment
+      const m = resultUrl.match(/[#&?]session_id=([^&]+)/);
+      const sessionId = m ? decodeURIComponent(m[1]) : null;
+      if (!sessionId) throw new Error('No session id returned from Google');
+
+      const { data } = await api.post('/auth/google-session', { session_id: sessionId });
+      await AsyncStorage.setItem(TOKEN_KEY, data.access_token);
+      setUser(data.user);
+    } catch (e: any) {
+      throw new Error(formatApiError(e?.response?.data?.detail) || e?.message || 'Google sign-in failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const updatePreferences = async (prefs: Partial<NonNullable<User['preferences']>>) => {
     if (!user) return;
     const merged = { ...user.preferences, ...prefs };
@@ -78,7 +124,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, updatePreferences }}>
+    <AuthContext.Provider value={{ user, loading, login, register, loginWithGoogle, logout, updatePreferences }}>
       {children}
     </AuthContext.Provider>
   );
