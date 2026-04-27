@@ -1,75 +1,420 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field
-from typing import List
-import uuid
-from datetime import datetime
-
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
+
+import os
+import logging
+import uuid
+import bcrypt
+import jwt
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Any, Dict
+
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr
 
 # MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+JWT_SECRET = os.environ['JWT_SECRET']
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRES_MIN = 60 * 24 * 7  # 7 days for mobile app
 
-# Create a router with the /api prefix
+app = FastAPI(title="Options Analyzer API")
 api_router = APIRouter(prefix="/api")
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+# ---------------- Auth helpers ----------------
+def hash_password(password: str) -> str:
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
-# Add your routes to the router instead of directly to app
+
+def verify_password(plain: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRES_MIN),
+        "type": "access",
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+async def get_current_user(request: Request) -> Dict[str, Any]:
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    token = auth_header[7:]
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        if payload.get("type") != "access":
+            raise HTTPException(status_code=401, detail="Invalid token type")
+        user = await db.users.find_one({"id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+
+# ---------------- Models ----------------
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6)
+    name: str = Field(min_length=1)
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserOut(BaseModel):
+    id: str
+    email: str
+    name: str
+    role: str = "user"
+    preferences: Dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class AuthOut(BaseModel):
+    user: UserOut
+    access_token: str
+
+
+class WatchlistItemIn(BaseModel):
+    symbol: str
+
+
+class StrategyLeg(BaseModel):
+    type: str  # call | put
+    action: str  # buy | sell
+    strike: float
+    premium: float
+    expiration: str
+    quantity: int = 1
+
+
+class StrategyIn(BaseModel):
+    name: str
+    symbol: str
+    template: Optional[str] = None
+    legs: List[StrategyLeg]
+    underlying_price: float
+    notes: Optional[str] = ""
+
+
+class StrategyOut(StrategyIn):
+    id: str
+    user_id: str
+    created_at: str
+
+
+class TradeIn(BaseModel):
+    strategy_id: Optional[str] = None
+    name: str
+    symbol: str
+    legs: List[StrategyLeg]
+    underlying_price: float
+    entry_price: float
+    current_price: float
+    status: str = "active"  # active | closed
+    pnl: float = 0
+    notes: Optional[str] = ""
+
+
+class TradeOut(TradeIn):
+    id: str
+    user_id: str
+    created_at: str
+
+
+class AlertIn(BaseModel):
+    symbol: str
+    target_price: float
+    direction: str  # above | below
+    enabled: bool = True
+
+
+class AlertOut(AlertIn):
+    id: str
+    user_id: str
+    created_at: str
+    triggered: bool = False
+
+
+class PreferencesIn(BaseModel):
+    default_expiration_days: int = 30
+    risk_tolerance: str = "moderate"  # low | moderate | high
+    theme: str = "dark"  # dark | light
+
+
+# ---------------- Utility ----------------
+def to_user_out(doc: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": doc["id"],
+        "email": doc["email"],
+        "name": doc["name"],
+        "role": doc.get("role", "user"),
+        "preferences": doc.get("preferences", {}),
+        "created_at": doc.get("created_at"),
+    }
+
+
+# ---------------- Auth Routes ----------------
+@api_router.post("/auth/register", response_model=AuthOut)
+async def register(payload: RegisterIn):
+    email = payload.email.lower().strip()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user_id = str(uuid.uuid4())
+    user_doc = {
+        "id": user_id,
+        "email": email,
+        "name": payload.name.strip(),
+        "password_hash": hash_password(payload.password),
+        "role": "user",
+        "preferences": {"default_expiration_days": 30, "risk_tolerance": "moderate", "theme": "dark"},
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.users.insert_one(user_doc)
+    token = create_access_token(user_id, email)
+    return {"user": to_user_out(user_doc), "access_token": token}
+
+
+@api_router.post("/auth/login", response_model=AuthOut)
+async def login(payload: LoginIn):
+    email = payload.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    token = create_access_token(user["id"], email)
+    return {"user": to_user_out(user), "access_token": token}
+
+
+@api_router.get("/auth/me", response_model=UserOut)
+async def me(current_user: Dict = Depends(get_current_user)):
+    return to_user_out(current_user)
+
+
+@api_router.put("/auth/preferences", response_model=UserOut)
+async def update_preferences(prefs: PreferencesIn, current_user: Dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$set": {"preferences": prefs.model_dump()}},
+    )
+    user = await db.users.find_one({"id": current_user["id"]}, {"_id": 0, "password_hash": 0})
+    return to_user_out(user)
+
+
+# ---------------- Watchlist ----------------
+@api_router.get("/watchlist")
+async def get_watchlist(current_user: Dict = Depends(get_current_user)):
+    items = await db.watchlist.find({"user_id": current_user["id"]}, {"_id": 0}).to_list(200)
+    return items
+
+
+@api_router.post("/watchlist")
+async def add_watchlist(payload: WatchlistItemIn, current_user: Dict = Depends(get_current_user)):
+    symbol = payload.symbol.upper().strip()
+    existing = await db.watchlist.find_one({"user_id": current_user["id"], "symbol": symbol})
+    if existing:
+        raise HTTPException(status_code=400, detail="Symbol already in watchlist")
+    doc = {
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        "symbol": symbol,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.watchlist.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.delete("/watchlist/{item_id}")
+async def remove_watchlist(item_id: str, current_user: Dict = Depends(get_current_user)):
+    await db.watchlist.delete_one({"id": item_id, "user_id": current_user["id"]})
+    return {"ok": True}
+
+
+# ---------------- Strategies ----------------
+@api_router.get("/strategies", response_model=List[StrategyOut])
+async def list_strategies(current_user: Dict = Depends(get_current_user)):
+    items = await db.strategies.find({"user_id": current_user["id"]}, {"_id": 0}).to_list(500)
+    return items
+
+
+@api_router.post("/strategies", response_model=StrategyOut)
+async def create_strategy(payload: StrategyIn, current_user: Dict = Depends(get_current_user)):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        **payload.model_dump(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.strategies.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.get("/strategies/{strategy_id}", response_model=StrategyOut)
+async def get_strategy(strategy_id: str, current_user: Dict = Depends(get_current_user)):
+    item = await db.strategies.find_one({"id": strategy_id, "user_id": current_user["id"]}, {"_id": 0})
+    if not item:
+        raise HTTPException(status_code=404, detail="Strategy not found")
+    return item
+
+
+@api_router.delete("/strategies/{strategy_id}")
+async def delete_strategy(strategy_id: str, current_user: Dict = Depends(get_current_user)):
+    await db.strategies.delete_one({"id": strategy_id, "user_id": current_user["id"]})
+    return {"ok": True}
+
+
+# ---------------- Trades ----------------
+@api_router.get("/trades", response_model=List[TradeOut])
+async def list_trades(current_user: Dict = Depends(get_current_user)):
+    items = await db.trades.find({"user_id": current_user["id"]}, {"_id": 0}).to_list(500)
+    return items
+
+
+@api_router.post("/trades", response_model=TradeOut)
+async def create_trade(payload: TradeIn, current_user: Dict = Depends(get_current_user)):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        **payload.model_dump(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.trades.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.put("/trades/{trade_id}", response_model=TradeOut)
+async def update_trade(trade_id: str, payload: TradeIn, current_user: Dict = Depends(get_current_user)):
+    res = await db.trades.update_one(
+        {"id": trade_id, "user_id": current_user["id"]},
+        {"$set": payload.model_dump()},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Trade not found")
+    item = await db.trades.find_one({"id": trade_id}, {"_id": 0})
+    return item
+
+
+@api_router.delete("/trades/{trade_id}")
+async def delete_trade(trade_id: str, current_user: Dict = Depends(get_current_user)):
+    await db.trades.delete_one({"id": trade_id, "user_id": current_user["id"]})
+    return {"ok": True}
+
+
+# ---------------- Alerts ----------------
+@api_router.get("/alerts", response_model=List[AlertOut])
+async def list_alerts(current_user: Dict = Depends(get_current_user)):
+    items = await db.alerts.find({"user_id": current_user["id"]}, {"_id": 0}).to_list(500)
+    return items
+
+
+@api_router.post("/alerts", response_model=AlertOut)
+async def create_alert(payload: AlertIn, current_user: Dict = Depends(get_current_user)):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "user_id": current_user["id"],
+        **payload.model_dump(),
+        "triggered": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.alerts.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api_router.put("/alerts/{alert_id}", response_model=AlertOut)
+async def update_alert(alert_id: str, payload: AlertIn, current_user: Dict = Depends(get_current_user)):
+    res = await db.alerts.update_one(
+        {"id": alert_id, "user_id": current_user["id"]},
+        {"$set": payload.model_dump()},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Alert not found")
+    item = await db.alerts.find_one({"id": alert_id}, {"_id": 0})
+    return item
+
+
+@api_router.delete("/alerts/{alert_id}")
+async def delete_alert(alert_id: str, current_user: Dict = Depends(get_current_user)):
+    await db.alerts.delete_one({"id": alert_id, "user_id": current_user["id"]})
+    return {"ok": True}
+
+
+# ---------------- Health ----------------
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"status": "ok", "service": "Options Analyzer API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.dict()
-    status_obj = StatusCheck(**status_dict)
-    _ = await db.status_checks.insert_one(status_obj.dict())
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    status_checks = await db.status_checks.find().to_list(1000)
-    return [StatusCheck(**status_check) for status_check in status_checks]
+# ---------------- Startup ----------------
+@app.on_event("startup")
+async def startup_event():
+    await db.users.create_index("email", unique=True)
+    await db.watchlist.create_index([("user_id", 1), ("symbol", 1)], unique=True)
+    await db.strategies.create_index("user_id")
+    await db.trades.create_index("user_id")
+    await db.alerts.create_index("user_id")
+    # seed admin
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@options.app")
+    admin_password = os.environ.get("ADMIN_PASSWORD", "Admin123!")
+    existing = await db.users.find_one({"email": admin_email})
+    if existing is None:
+        await db.users.insert_one({
+            "id": str(uuid.uuid4()),
+            "email": admin_email,
+            "name": "Admin",
+            "password_hash": hash_password(admin_password),
+            "role": "admin",
+            "preferences": {"default_expiration_days": 30, "risk_tolerance": "moderate", "theme": "dark"},
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        logger.info(f"Seeded admin user: {admin_email}")
+    elif not verify_password(admin_password, existing["password_hash"]):
+        await db.users.update_one(
+            {"email": admin_email},
+            {"$set": {"password_hash": hash_password(admin_password)}},
+        )
 
-# Include the router in the main app
-app.include_router(api_router)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
     client.close()
+
+
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=False,  # using Bearer tokens, not cookies
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
