@@ -101,3 +101,52 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+
+user_problem_statement: "Options Analyzer — complete the 49 Jest unit tests (Options Math, Market Data, Strategy Templates, Price Alerts) that were crashing on Expo/React Native imports."
+
+frontend:
+  - task: "Jest unit tests (49 scenarios)"
+    implemented: true
+    working: true
+    file: "frontend/src/__tests__/*.test.ts"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "main"
+        comment: "Initial run crashed: optionsMath.ts imported './types' (wrong path) and notifications.ts pulled in react-native Platform at top level which Jest/ts-jest could not transform."
+      - working: true
+        agent: "main"
+        comment: "Fixed './types' -> '../types' in optionsMath.ts. Extracted pure evaluateAlerts into src/lib/alertsLogic.ts (no RN/Expo deps); notifications.ts now re-exports it and keeps native wrappers. Updated priceAlerts.test.ts to import from alertsLogic. All 49 tests pass: yarn test -> 4 suites, 49 passed."
+
+  - task: "Expo dev server / preview"
+    implemented: true
+    working: true
+    file: "frontend/app.json"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: false
+        agent: "main"
+        comment: "expo-image listed in app.json plugins caused PluginError (expo-image has no app.plugin.js)."
+      - working: true
+        agent: "main"
+        comment: "Removed 'expo-image' from plugins array. Metro bundles cleanly, localhost:3000 returns 200."
+
+metadata:
+  created_by: "main_agent"
+  version: "1.1"
+  test_sequence: 1
+  run_ui: false
+
+test_plan:
+  current_focus: []
+  stuck_tasks: []
+  test_all: false
+  test_priority: "sequential"
+
+agent_communication:
+  - agent: "main"
+    message: "Jest unit tests are green (49/49). No backend or frontend e2e testing requested for this task; bash verification (yarn test) was sufficient."

@@ -1,9 +1,16 @@
 // Mock market data provider with API fallback architecture.
-// When a real Polygon.io / Yahoo Finance API key is available, the fetchers below
-// will route to those services; otherwise deterministic mock data is returned.
+// When EXPO_PUBLIC_POLYGON_API_KEY is set, getQuote/getIndices route through
+// Polygon.io REST endpoints; otherwise deterministic mock data is returned.
 
+import axios from 'axios';
 import { MarketIndex, Quote, OptionContract } from '../types';
 import { calcGreeks } from './optionsMath';
+
+const POLYGON_KEY = process.env.EXPO_PUBLIC_POLYGON_API_KEY;
+const POLYGON_BASE = 'https://api.polygon.io';
+const polygonClient = axios.create({ baseURL: POLYGON_BASE, timeout: 8000 });
+
+export const isLiveData = (): boolean => !!POLYGON_KEY;
 
 const SYMBOLS: Record<string, { name: string; price: number; iv: number }> = {
   AAPL: { name: 'Apple Inc.', price: 192.45, iv: 0.28 },
@@ -34,7 +41,37 @@ function jitter(seed: number, range = 0.01): number {
 }
 
 export async function getIndices(): Promise<MarketIndex[]> {
-  // TODO: real API call would go here when key configured
+  if (POLYGON_KEY) {
+    try {
+      const tickers = ['I:SPX', 'I:NDX', 'I:DJI', 'I:RUT', 'I:VIX'];
+      const labels: Record<string, { sym: string; name: string }> = {
+        'I:SPX': { sym: '^GSPC', name: 'S&P 500' },
+        'I:NDX': { sym: '^IXIC', name: 'NASDAQ' },
+        'I:DJI': { sym: '^DJI', name: 'DOW JONES' },
+        'I:RUT': { sym: '^RUT', name: 'RUSSELL 2K' },
+        'I:VIX': { sym: '^VIX', name: 'VIX' },
+      };
+      const out: MarketIndex[] = [];
+      for (const t of tickers) {
+        const r = await polygonClient.get(`/v2/aggs/ticker/${t}/prev`, {
+          params: { adjusted: true, apiKey: POLYGON_KEY },
+        });
+        const item = r.data?.results?.[0];
+        if (!item) continue;
+        const change = item.c - item.o;
+        out.push({
+          symbol: labels[t].sym,
+          name: labels[t].name,
+          price: item.c,
+          change,
+          changePercent: (change / item.o) * 100,
+        });
+      }
+      if (out.length > 0) return out;
+    } catch (e) {
+      console.log('Polygon getIndices failed, falling back to mock:', e);
+    }
+  }
   return INDICES.map((idx, i) => {
     const j = jitter(i + 1, 0.005);
     const newPrice = idx.price * (1 + j);
@@ -50,6 +87,31 @@ export async function getIndices(): Promise<MarketIndex[]> {
 
 export async function getQuote(symbol: string): Promise<Quote | null> {
   const sym = symbol.toUpperCase();
+  if (POLYGON_KEY) {
+    try {
+      const r = await polygonClient.get(`/v2/aggs/ticker/${sym}/prev`, {
+        params: { adjusted: true, apiKey: POLYGON_KEY },
+      });
+      const item = r.data?.results?.[0];
+      if (item) {
+        const change = item.c - item.o;
+        return {
+          symbol: sym,
+          name: SYMBOLS[sym]?.name || sym,
+          price: item.c,
+          change,
+          changePercent: (change / item.o) * 100,
+          volume: item.v ?? 0,
+          high: item.h ?? item.c,
+          low: item.l ?? item.c,
+          open: item.o ?? item.c,
+          prevClose: item.o ?? item.c,
+        };
+      }
+    } catch (e) {
+      // fall through to mock
+    }
+  }
   const meta = SYMBOLS[sym];
   if (!meta) {
     // Synthesize a quote from symbol hash so unknown symbols still render

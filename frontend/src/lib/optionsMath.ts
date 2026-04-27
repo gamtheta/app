@@ -1,7 +1,7 @@
 // Black-Scholes model + Greeks + P&L utilities
 // Pure functions, no external deps (uses approximations of normal CDF/PDF)
 
-import { OptionLeg, Greeks } from './types';
+import { OptionLeg, Greeks } from '../types';
 
 // Standard normal PDF
 export function normPdf(x: number): number {

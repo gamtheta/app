@@ -27,7 +27,8 @@ db = client[os.environ['DB_NAME']]
 
 JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRES_MIN = 60 * 24 * 7  # 7 days for mobile app
+ACCESS_TOKEN_EXPIRES_MIN = 15  # 15 min — short-lived access token
+REFRESH_TOKEN_EXPIRES_DAYS = 30  # 30 days — long-lived refresh token
 
 app = FastAPI(title="Options Analyzer API")
 api_router = APIRouter(prefix="/api")
@@ -57,6 +58,22 @@ def create_access_token(user_id: str, email: str) -> str:
         "type": "access",
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def create_refresh_token(user_id: str) -> str:
+    payload = {
+        "sub": user_id,
+        "exp": datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRES_DAYS),
+        "type": "refresh",
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def issue_token_pair(user_id: str, email: str) -> Dict[str, str]:
+    return {
+        "access_token": create_access_token(user_id, email),
+        "refresh_token": create_refresh_token(user_id),
+    }
 
 
 async def get_current_user(request: Request) -> Dict[str, Any]:
@@ -102,6 +119,17 @@ class UserOut(BaseModel):
 class AuthOut(BaseModel):
     user: UserOut
     access_token: str
+    refresh_token: str
+    expires_in: int = ACCESS_TOKEN_EXPIRES_MIN * 60  # seconds
+
+
+class RefreshIn(BaseModel):
+    refresh_token: str
+
+
+class RefreshOut(BaseModel):
+    access_token: str
+    expires_in: int = ACCESS_TOKEN_EXPIRES_MIN * 60
 
 
 class WatchlistItemIn(BaseModel):
@@ -201,8 +229,8 @@ async def register(payload: RegisterIn):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.users.insert_one(user_doc)
-    token = create_access_token(user_id, email)
-    return {"user": to_user_out(user_doc), "access_token": token}
+    tokens = issue_token_pair(user_id, email)
+    return {"user": to_user_out(user_doc), **tokens}
 
 
 @api_router.post("/auth/login", response_model=AuthOut)
@@ -211,8 +239,8 @@ async def login(payload: LoginIn):
     user = await db.users.find_one({"email": email})
     if not user or not verify_password(payload.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    token = create_access_token(user["id"], email)
-    return {"user": to_user_out(user), "access_token": token}
+    tokens = issue_token_pair(user["id"], email)
+    return {"user": to_user_out(user), **tokens}
 
 
 class GoogleSessionIn(BaseModel):
@@ -271,7 +299,25 @@ async def google_session(payload: GoogleSessionIn):
         user = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
 
     token = create_access_token(user["id"], email)
-    return {"user": to_user_out(user), "access_token": token}
+    refresh = create_refresh_token(user["id"])
+    return {"user": to_user_out(user), "access_token": token, "refresh_token": refresh}
+
+
+@api_router.post("/auth/refresh", response_model=RefreshOut)
+async def refresh_access_token(payload: RefreshIn):
+    """Exchange a valid refresh token for a new short-lived access token."""
+    try:
+        data = jwt.decode(payload.refresh_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Refresh token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+    if data.get("type") != "refresh":
+        raise HTTPException(status_code=401, detail="Wrong token type")
+    user = await db.users.find_one({"id": data["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User no longer exists")
+    return {"access_token": create_access_token(user["id"], user["email"])}
 
 
 @api_router.get("/auth/me", response_model=UserOut)

@@ -2,7 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
-import { api, TOKEN_KEY, formatApiError } from '../lib/api';
+import { api, TOKEN_KEY, REFRESH_TOKEN_KEY, formatApiError, setAuthFailureHandler } from '../lib/api';
 import { User } from '../types';
 
 interface AuthState {
@@ -22,6 +22,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    setAuthFailureHandler(() => setUser(null));
     (async () => {
       try {
         const token = await AsyncStorage.getItem(TOKEN_KEY);
@@ -32,17 +33,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const { data } = await api.get('/auth/me');
         setUser(data);
       } catch {
-        await AsyncStorage.removeItem(TOKEN_KEY);
+        await AsyncStorage.multiRemove([TOKEN_KEY, REFRESH_TOKEN_KEY]);
         setUser(null);
       }
     })();
+    return () => setAuthFailureHandler(null);
   }, []);
+
+  const persistTokens = async (access: string, refresh?: string) => {
+    await AsyncStorage.setItem(TOKEN_KEY, access);
+    if (refresh) await AsyncStorage.setItem(REFRESH_TOKEN_KEY, refresh);
+  };
 
   const login = async (email: string, password: string) => {
     setLoading(true);
     try {
       const { data } = await api.post('/auth/login', { email, password });
-      await AsyncStorage.setItem(TOKEN_KEY, data.access_token);
+      await persistTokens(data.access_token, data.refresh_token);
       setUser(data.user);
     } catch (e: any) {
       throw new Error(formatApiError(e?.response?.data?.detail) || e?.message || 'Login failed');
@@ -55,7 +62,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     try {
       const { data } = await api.post('/auth/register', { email, password, name });
-      await AsyncStorage.setItem(TOKEN_KEY, data.access_token);
+      await persistTokens(data.access_token, data.refresh_token);
       setUser(data.user);
     } catch (e: any) {
       throw new Error(formatApiError(e?.response?.data?.detail) || e?.message || 'Registration failed');
@@ -65,7 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async () => {
-    await AsyncStorage.removeItem(TOKEN_KEY);
+    await AsyncStorage.multiRemove([TOKEN_KEY, REFRESH_TOKEN_KEY]);
     setUser(null);
   };
 

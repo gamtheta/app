@@ -1,7 +1,9 @@
-// Local notifications + price-alert evaluator
+// Local notifications + price-alert evaluator (native-facing wrapper)
+// Pure logic lives in ./alertsLogic to keep unit tests free of RN/Expo deps.
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import { PriceAlert, Quote } from '../types';
+
+export { evaluateAlerts, AlertEvaluation } from './alertsLogic';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -26,7 +28,11 @@ export async function requestNotificationPermissions(): Promise<boolean> {
   }
 }
 
-export async function fireLocalNotification(title: string, body: string, data: Record<string, any> = {}) {
+export async function fireLocalNotification(
+  title: string,
+  body: string,
+  data: Record<string, any> = {},
+) {
   if (Platform.OS === 'web') {
     console.log('[NOTIFY]', title, body);
     return;
@@ -39,22 +45,4 @@ export async function fireLocalNotification(title: string, body: string, data: R
   } catch (e) {
     console.log('Notification fire error:', e);
   }
-}
-
-export interface AlertEvaluation {
-  alert: PriceAlert;
-  triggered: boolean;
-  currentPrice: number;
-}
-
-export function evaluateAlerts(alerts: PriceAlert[], quotes: Record<string, Quote>): AlertEvaluation[] {
-  return alerts
-    .filter((a) => a.enabled && !a.triggered)
-    .map((alert) => {
-      const q = quotes[alert.symbol.toUpperCase()];
-      if (!q) return { alert, triggered: false, currentPrice: 0 };
-      const triggered =
-        alert.direction === 'above' ? q.price >= alert.target_price : q.price <= alert.target_price;
-      return { alert, triggered, currentPrice: q.price };
-    });
 }
