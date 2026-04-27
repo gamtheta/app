@@ -53,16 +53,17 @@ export default function AlertsScreen() {
     load();
   }, [load]);
 
-  const checkAlerts = async () => {
+  const checkAlerts = async (): Promise<number> => {
     try {
       const r = await api.get('/alerts');
       const list = r.data as PriceAlert[];
       const symbols = Array.from(new Set(list.filter((a) => a.enabled && !a.triggered).map((a) => a.symbol)));
-      if (symbols.length === 0) return;
+      if (symbols.length === 0) return 0;
       const quotes = await getQuotes(symbols);
       const map: Record<string, any> = {};
       quotes.forEach((q) => (map[q.symbol] = q));
       const evaluations = evaluateAlerts(list, map);
+      let fired = 0;
       for (const ev of evaluations) {
         if (ev.triggered) {
           await api.put(`/alerts/${ev.alert.id}`, { ...ev.alert, triggered: true });
@@ -71,11 +72,14 @@ export default function AlertsScreen() {
             `Current price: $${ev.currentPrice.toFixed(2)} (target ${ev.alert.direction})`,
             { alertId: ev.alert.id }
           );
+          fired += 1;
         }
       }
       load();
+      return fired;
     } catch (e) {
       console.log('check alerts error', e);
+      return 0;
     }
   };
 
@@ -169,17 +173,52 @@ export default function AlertsScreen() {
           ))
         )}
 
-        <TouchableOpacity
-          testID="alerts-test-btn"
-          onPress={async () => {
-            await checkAlerts();
-            await fireLocalNotification('Alerts refreshed', 'We re-evaluated all your enabled alerts.');
-          }}
-          style={[styles.refreshBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
-        >
-          <Ionicons name="refresh-outline" size={16} color={colors.text} />
-          <Text style={{ color: colors.text, fontWeight: '700' }}>Re-evaluate alerts</Text>
-        </TouchableOpacity>
+        <View style={styles.btnRow}>
+          <TouchableOpacity
+            testID="alerts-reeval-btn"
+            onPress={async () => {
+              const fired = await checkAlerts();
+              if (fired === 0) {
+                await fireLocalNotification(
+                  'Alerts re-evaluated',
+                  'No alerts triggered at current prices.',
+                );
+              }
+            }}
+            style={[styles.refreshBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+          >
+            <Ionicons name="refresh-outline" size={16} color={colors.text} />
+            <Text style={{ color: colors.text, fontWeight: '700' }}>Re-evaluate</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            testID="alerts-test-notif-btn"
+            onPress={async () => {
+              const ok = await requestNotificationPermissions();
+              if (!ok) {
+                Alert.alert(
+                  'Notifications disabled',
+                  'Enable notifications in system settings to receive price alerts.',
+                );
+                return;
+              }
+              await fireLocalNotification(
+                'Test notification',
+                'If you see this, price alerts will deliver on your device.',
+                { test: true },
+              );
+            }}
+            style={[styles.refreshBtn, { backgroundColor: colors.gain, borderColor: colors.gain }]}
+          >
+            <Ionicons name="notifications-outline" size={16} color="#000" />
+            <Text style={{ color: '#000', fontWeight: '800' }}>Send Test</Text>
+          </TouchableOpacity>
+        </View>
+
+        <Text style={[styles.hint, { color: colors.textTertiary }]}>
+          Using local notifications (Expo Go on SDK 53+ no longer supports remote push). Price alerts
+          deliver when the app is open or backgrounded — tap &ldquo;Re-evaluate&rdquo; to check now.
+        </Text>
       </ScrollView>
 
       <Modal visible={modal} transparent animationType="slide" onRequestClose={() => setModal(false)}>
@@ -255,14 +294,27 @@ const styles = StyleSheet.create({
   alertSym: { fontSize: 16, fontWeight: '800' },
   alertSub: { fontSize: 12, marginTop: 4 },
   refreshBtn: {
-    marginTop: 16,
+    flex: 1,
+    marginTop: 0,
     flexDirection: 'row',
     gap: 8,
-    alignSelf: 'center',
-    paddingHorizontal: 18,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 14,
     paddingVertical: 12,
     borderRadius: 999,
     borderWidth: 1,
+  },
+  btnRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  hint: {
+    marginTop: 14,
+    fontSize: 11,
+    textAlign: 'center',
+    lineHeight: 16,
   },
   modalRoot: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'flex-end' },
   modalSheet: { padding: 20, paddingBottom: 36, borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: 1 },

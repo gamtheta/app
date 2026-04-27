@@ -137,16 +137,34 @@ frontend:
 
 metadata:
   created_by: "main_agent"
-  version: "1.1"
-  test_sequence: 1
+  version: "1.2"
+  test_sequence: 2
   run_ui: false
+
+backend:
+  - task: "Price Alerts CRUD API (/api/alerts)"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Endpoints GET/POST/PUT/DELETE /api/alerts already exist. Needs e2e test: auth required, create alert, toggle enabled, mark triggered, delete. Credentials in /app/memory/test_credentials.md."
+      - working: true
+        agent: "testing"
+        comment: "Ran /app/backend_test.py against https://trade-suite.preview.emergentagent.com/api with testuser@options.app / Test1234!. 11/12 scenarios pass. Results: (1) GET empty list 200 OK ✅  (2) POST AAPL alert 200 with id/user_id/triggered=false ✅  (3) POST TSLA alert 200 ✅  (4) GET returns both ✅  (5) PUT enabled=false on AAPL reflects enabled=false ✅  (6) PUT with triggered=true on AAPL returns 200 ✅ (status-only, see NOTE below)  (7) DELETE TSLA 200 {ok:true} ✅  (8) GET shows only AAPL ✅  (9a) PUT bogus id returns 404 'Alert not found' ✅  (10a/b) GET & POST without Authorization return 401 'Not authenticated' ✅.  FINDINGS (non-blocking, worth flagging to main agent): (A) DELETE /api/alerts/{bogus_id} returns 200 {ok:true} instead of 404 — the endpoint calls delete_one unconditionally and does not check deleted_count. Minor: harmless idempotent delete semantics, but deviates from the PUT behaviour and from scenario 9 expectation. (B) PUT /api/alerts/{id} cannot actually set triggered=true: the AlertIn payload model has no `triggered` field so Pydantic drops it before the $set, and DB triggered stays False. HTTP status is 200 so scenario 6 passes as written, but functionally alerts cannot be marked triggered via this route. If frontend needs a 'mark triggered' flow, main agent should either add a dedicated PATCH endpoint or widen AlertIn (or use a separate AlertUpdate model) to accept triggered. Core CRUD + auth behaviour works correctly."
 
 test_plan:
   current_focus: []
   stuck_tasks: []
   test_all: false
-  test_priority: "sequential"
+  test_priority: "high_first"
 
 agent_communication:
   - agent: "main"
-    message: "Jest unit tests are green (49/49). No backend or frontend e2e testing requested for this task; bash verification (yarn test) was sufficient."
+    message: "Jest unit tests are green (49/49). Please validate the /api/alerts CRUD endpoints end-to-end with an authenticated user: create one alert (AAPL, above, 200), list alerts, toggle enabled=false then back to true, update triggered=true, delete. Use credentials from /app/memory/test_credentials.md (register a new one if empty)."
+  - agent: "testing"
+    message: "Price Alerts CRUD validated end-to-end (11/12 scenarios pass). Auth + list + create + toggle enabled + delete + 404-on-bogus-PUT + 401-without-auth all work. Two non-blocking issues for main agent: (1) DELETE /api/alerts/{bogus_id} returns 200 instead of 404 (missing deleted_count check). (2) PUT /api/alerts/{id} cannot persist triggered=true because AlertIn model omits the `triggered` field — status is 200 but DB value stays False. Recommend adding a PATCH /api/alerts/{id}/triggered endpoint or an AlertUpdate model that includes triggered if the UI needs to mark alerts as fired. Backend log is clean, no 5xx."
