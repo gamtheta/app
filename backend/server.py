@@ -184,11 +184,16 @@ class AlertIn(BaseModel):
     target_price: float
     direction: str  # above | below
     enabled: bool = True
+    triggered: Optional[bool] = None  # allow PUT to mark as triggered
 
 
-class AlertOut(AlertIn):
+class AlertOut(BaseModel):
     id: str
     user_id: str
+    symbol: str
+    target_price: float
+    direction: str
+    enabled: bool
     created_at: str
     triggered: bool = False
 
@@ -460,9 +465,11 @@ async def create_alert(payload: AlertIn, current_user: Dict = Depends(get_curren
 
 @api_router.put("/alerts/{alert_id}", response_model=AlertOut)
 async def update_alert(alert_id: str, payload: AlertIn, current_user: Dict = Depends(get_current_user)):
+    # exclude_none so that 'triggered' is only updated when explicitly provided
+    update_doc = payload.model_dump(exclude_none=True)
     res = await db.alerts.update_one(
         {"id": alert_id, "user_id": current_user["id"]},
-        {"$set": payload.model_dump()},
+        {"$set": update_doc},
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Alert not found")
@@ -472,7 +479,9 @@ async def update_alert(alert_id: str, payload: AlertIn, current_user: Dict = Dep
 
 @api_router.delete("/alerts/{alert_id}")
 async def delete_alert(alert_id: str, current_user: Dict = Depends(get_current_user)):
-    await db.alerts.delete_one({"id": alert_id, "user_id": current_user["id"]})
+    res = await db.alerts.delete_one({"id": alert_id, "user_id": current_user["id"]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Alert not found")
     return {"ok": True}
 
 
