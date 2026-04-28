@@ -31,6 +31,8 @@ export default function AlertsScreen() {
   const [symbol, setSymbol] = useState('');
   const [target, setTarget] = useState('');
   const [direction, setDirection] = useState<'above' | 'below'>('above');
+  const [debug, setDebug] = useState(false);
+  const [debugInfo, setDebugInfo] = useState<Record<string, { price: number; distance: number; wouldFire: boolean; fetchedAt: string }>>({});
 
   const load = useCallback(async () => {
     try {
@@ -57,11 +59,25 @@ export default function AlertsScreen() {
     try {
       const r = await api.get('/alerts');
       const list = r.data as PriceAlert[];
-      const symbols = Array.from(new Set(list.filter((a) => a.enabled && !a.triggered).map((a) => a.symbol)));
+      const symbols = Array.from(new Set(list.map((a) => a.symbol)));
       if (symbols.length === 0) return 0;
       const quotes = await getQuotes(symbols);
       const map: Record<string, any> = {};
       quotes.forEach((q) => (map[q.symbol] = q));
+
+      // Populate debug map for every alert (even disabled/triggered)
+      const now = new Date().toLocaleTimeString();
+      const nextDebug: Record<string, { price: number; distance: number; wouldFire: boolean; fetchedAt: string }> = {};
+      for (const a of list) {
+        const q = map[a.symbol.toUpperCase()];
+        const price = q?.price ?? 0;
+        const distance = price - a.target_price;
+        const wouldFire =
+          price > 0 && (a.direction === 'above' ? price >= a.target_price : price <= a.target_price);
+        nextDebug[a.id] = { price, distance, wouldFire, fetchedAt: now };
+      }
+      setDebugInfo(nextDebug);
+
       const evaluations = evaluateAlerts(list, map);
       let fired = 0;
       for (const ev of evaluations) {
@@ -127,9 +143,27 @@ export default function AlertsScreen() {
           <Ionicons name="chevron-back" size={26} color={colors.text} />
         </TouchableOpacity>
         <Text style={[styles.title, { color: colors.text }]}>Price Alerts</Text>
-        <TouchableOpacity testID="alerts-add-btn" onPress={() => setModal(true)}>
-          <Ionicons name="add-circle" size={28} color={colors.gain} />
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <TouchableOpacity
+            testID="alerts-debug-toggle"
+            onPress={() => {
+              setDebug((d) => {
+                if (!d) checkAlerts();
+                return !d;
+              });
+            }}
+            hitSlop={8}
+          >
+            <Ionicons
+              name={debug ? 'bug' : 'bug-outline'}
+              size={22}
+              color={debug ? colors.gain : colors.textTertiary}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity testID="alerts-add-btn" onPress={() => setModal(true)}>
+            <Ionicons name="add-circle" size={28} color={colors.gain} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
@@ -144,33 +178,79 @@ export default function AlertsScreen() {
             </Text>
           </View>
         ) : (
-          alerts.map((a) => (
-            <View
-              key={a.id}
-              testID={`alert-card-${a.id}`}
-              style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.alertSym, { color: colors.text }]}>{a.symbol}</Text>
-                <Text style={[styles.alertSub, { color: colors.textSecondary }]}>
-                  {a.direction === 'above' ? 'Notify when ≥ ' : 'Notify when ≤ '}${a.target_price.toFixed(2)}
-                </Text>
-                {a.triggered && (
-                  <Text style={{ color: colors.warning, fontSize: 11, marginTop: 4, fontWeight: '700' }}>TRIGGERED</Text>
+          alerts.map((a) => {
+            const dbg = debugInfo[a.id];
+            return (
+              <View
+                key={a.id}
+                testID={`alert-card-${a.id}`}
+                style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.alertSym, { color: colors.text }]}>{a.symbol}</Text>
+                    <Text style={[styles.alertSub, { color: colors.textSecondary }]}>
+                      {a.direction === 'above' ? 'Notify when ≥ ' : 'Notify when ≤ '}${a.target_price.toFixed(2)}
+                    </Text>
+                    {a.triggered && (
+                      <Text style={{ color: colors.warning, fontSize: 11, marginTop: 4, fontWeight: '700' }}>TRIGGERED</Text>
+                    )}
+                  </View>
+                  <Switch
+                    testID={`alert-toggle-${a.id}`}
+                    value={a.enabled}
+                    onValueChange={() => toggle(a)}
+                    trackColor={{ false: '#444', true: colors.gain }}
+                    thumbColor="#fff"
+                  />
+                  <TouchableOpacity testID={`alert-delete-${a.id}`} onPress={() => remove(a.id)} style={{ marginLeft: 10 }}>
+                    <Ionicons name="trash-outline" size={18} color={colors.loss} />
+                  </TouchableOpacity>
+                </View>
+                {debug && dbg && (
+                  <View
+                    testID={`alert-debug-${a.id}`}
+                    style={[styles.debugBox, { backgroundColor: colors.bgSecondary, borderColor: colors.border }]}
+                  >
+                    <View style={styles.debugRow}>
+                      <Text style={[styles.debugLabel, { color: colors.textTertiary }]}>Current</Text>
+                      <Text style={[styles.debugValue, { color: colors.text }]}>
+                        ${dbg.price.toFixed(2)}
+                      </Text>
+                    </View>
+                    <View style={styles.debugRow}>
+                      <Text style={[styles.debugLabel, { color: colors.textTertiary }]}>Distance</Text>
+                      <Text
+                        style={[
+                          styles.debugValue,
+                          { color: dbg.distance >= 0 ? colors.gain : colors.loss },
+                        ]}
+                      >
+                        {dbg.distance >= 0 ? '+' : ''}{dbg.distance.toFixed(2)}
+                      </Text>
+                    </View>
+                    <View style={styles.debugRow}>
+                      <Text style={[styles.debugLabel, { color: colors.textTertiary }]}>Would fire</Text>
+                      <Text
+                        style={[
+                          styles.debugValue,
+                          { color: dbg.wouldFire ? colors.gain : colors.textSecondary },
+                        ]}
+                      >
+                        {dbg.wouldFire ? 'YES' : 'no'}
+                      </Text>
+                    </View>
+                    <View style={styles.debugRow}>
+                      <Text style={[styles.debugLabel, { color: colors.textTertiary }]}>Fetched</Text>
+                      <Text style={[styles.debugValue, { color: colors.textSecondary }]}>
+                        {dbg.fetchedAt}
+                      </Text>
+                    </View>
+                  </View>
                 )}
               </View>
-              <Switch
-                testID={`alert-toggle-${a.id}`}
-                value={a.enabled}
-                onValueChange={() => toggle(a)}
-                trackColor={{ false: '#444', true: colors.gain }}
-                thumbColor="#fff"
-              />
-              <TouchableOpacity testID={`alert-delete-${a.id}`} onPress={() => remove(a.id)} style={{ marginLeft: 10 }}>
-                <Ionicons name="trash-outline" size={18} color={colors.loss} />
-              </TouchableOpacity>
-            </View>
-          ))
+            );
+          })
         )}
 
         <View style={styles.btnRow}>
@@ -290,9 +370,31 @@ const styles = StyleSheet.create({
   empty: { padding: 24, borderRadius: 16, borderWidth: 1, alignItems: 'center', marginTop: 16 },
   emptyTitle: { fontSize: 15, fontWeight: '700', marginTop: 8 },
   emptySub: { fontSize: 12, marginTop: 4, textAlign: 'center' },
-  card: { flexDirection: 'row', alignItems: 'center', padding: 14, borderRadius: 14, borderWidth: 1, marginBottom: 10 },
+  card: { padding: 14, borderRadius: 14, borderWidth: 1, marginBottom: 10 },
   alertSym: { fontSize: 16, fontWeight: '800' },
   alertSub: { fontSize: 12, marginTop: 4 },
+  debugBox: {
+    marginTop: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    padding: 10,
+    gap: 4,
+  },
+  debugRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  debugLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.5,
+    textTransform: 'uppercase',
+  },
+  debugValue: {
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   refreshBtn: {
     flex: 1,
     marginTop: 0,
