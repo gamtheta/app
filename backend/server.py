@@ -340,6 +340,70 @@ async def update_preferences(prefs: PreferencesIn, current_user: Dict = Depends(
     return to_user_out(user)
 
 
+# ---------------- Push Tokens (Expo remote push) ----------------
+class PushTokenIn(BaseModel):
+    token: str
+    platform: str = "ios"  # ios | android | web
+
+
+@api_router.post("/auth/push-token")
+async def register_push_token(
+    payload: PushTokenIn,
+    current_user: Dict = Depends(get_current_user),
+):
+    token = payload.token.strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="token is required")
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$addToSet": {"push_tokens": {"token": token, "platform": payload.platform}}},
+    )
+    return {"ok": True}
+
+
+@api_router.delete("/auth/push-token")
+async def delete_push_token(
+    token: str,
+    current_user: Dict = Depends(get_current_user),
+):
+    await db.users.update_one(
+        {"id": current_user["id"]},
+        {"$pull": {"push_tokens": {"token": token}}},
+    )
+    return {"ok": True}
+
+
+async def send_expo_push(tokens: List[str], title: str, body: str, data: Optional[Dict] = None) -> Dict:
+    """Send a push notification to one or more Expo push tokens via the public Expo push API.
+    Returns the raw Expo response payload. Silent on network errors (logged)."""
+    if not tokens:
+        return {"sent": 0, "reason": "no tokens"}
+    messages = [
+        {
+            "to": t,
+            "title": title,
+            "body": body,
+            "data": data or {},
+            "sound": "default",
+        }
+        for t in tokens
+        if isinstance(t, str) and t.startswith("ExponentPushToken[")
+    ]
+    if not messages:
+        return {"sent": 0, "reason": "no valid Expo tokens"}
+    try:
+        async with httpx.AsyncClient(timeout=8) as hc:
+            r = await hc.post(
+                "https://exp.host/--/api/v2/push/send",
+                json=messages,
+                headers={"accept": "application/json", "accept-encoding": "gzip, deflate", "content-type": "application/json"},
+            )
+            return {"sent": len(messages), "response": r.json() if r.content else None}
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Expo push dispatch failed: {e}")
+        return {"sent": 0, "error": str(e)}
+
+
 # ---------------- Watchlist ----------------
 @api_router.get("/watchlist")
 async def get_watchlist(current_user: Dict = Depends(get_current_user)):
@@ -467,6 +531,14 @@ async def create_alert(payload: AlertIn, current_user: Dict = Depends(get_curren
 async def update_alert(alert_id: str, payload: AlertIn, current_user: Dict = Depends(get_current_user)):
     # exclude_none so that 'triggered' is only updated when explicitly provided
     update_doc = payload.model_dump(exclude_none=True)
+
+    # Detect a transition from triggered=false -> triggered=true so we fan-out a remote push.
+    fire_remote_push = False
+    if update_doc.get("triggered") is True:
+        prev = await db.alerts.find_one({"id": alert_id, "user_id": current_user["id"]}, {"_id": 0, "triggered": 1})
+        if prev is not None and not prev.get("triggered"):
+            fire_remote_push = True
+
     res = await db.alerts.update_one(
         {"id": alert_id, "user_id": current_user["id"]},
         {"$set": update_doc},
@@ -474,6 +546,18 @@ async def update_alert(alert_id: str, payload: AlertIn, current_user: Dict = Dep
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Alert not found")
     item = await db.alerts.find_one({"id": alert_id}, {"_id": 0})
+
+    if fire_remote_push and item is not None:
+        user_doc = await db.users.find_one({"id": current_user["id"]}, {"_id": 0, "push_tokens": 1})
+        tokens = [t.get("token") for t in (user_doc or {}).get("push_tokens", []) if t.get("token")]
+        direction_label = "≥" if item.get("direction") == "above" else "≤"
+        await send_expo_push(
+            tokens,
+            title=f"{item['symbol']} hit ${float(item['target_price']):.2f}",
+            body=f"Alert fired (target {direction_label} ${float(item['target_price']):.2f}).",
+            data={"alertId": alert_id, "kind": "price_alert"},
+        )
+
     return item
 
 

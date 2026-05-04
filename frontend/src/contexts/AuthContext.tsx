@@ -3,6 +3,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as WebBrowser from 'expo-web-browser';
 import { Platform } from 'react-native';
 import { api, TOKEN_KEY, REFRESH_TOKEN_KEY, formatApiError, setAuthFailureHandler } from '../lib/api';
+import { registerForPushNotifications } from '../lib/notifications';
+import { registerBackgroundAlertCheck } from '../lib/backgroundTasks';
 import { User } from '../types';
 
 interface AuthState {
@@ -39,6 +41,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
     return () => setAuthFailureHandler(null);
   }, []);
+
+  // Post-auth side effects: register background fetch task + expo push token.
+  // These are resilient no-ops on web / Expo Go / without EAS projectId.
+  useEffect(() => {
+    if (!user) return;
+    (async () => {
+      try {
+        const bgStatus = await registerBackgroundAlertCheck();
+        console.log('[bg-task] status:', bgStatus);
+      } catch (e) {
+        console.log('[bg-task] registration error', e);
+      }
+      try {
+        const pushStatus = await registerForPushNotifications();
+        console.log('[push] status:', pushStatus);
+      } catch (e) {
+        console.log('[push] registration error', e);
+      }
+    })();
+  }, [user]);
 
   const persistTokens = async (access: string, refresh?: string) => {
     await AsyncStorage.setItem(TOKEN_KEY, access);

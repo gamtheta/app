@@ -21,6 +21,7 @@ import { api } from '../src/lib/api';
 import { PriceAlert } from '../src/types';
 import { requestNotificationPermissions, fireLocalNotification, evaluateAlerts } from '../src/lib/notifications';
 import { getQuotes } from '../src/lib/marketData';
+import { getBackgroundStatus, isExpoGo } from '../src/lib/backgroundTasks';
 
 export default function AlertsScreen() {
   const { colors } = useTheme();
@@ -296,8 +297,11 @@ export default function AlertsScreen() {
         </View>
 
         <Text style={[styles.hint, { color: colors.textTertiary }]}>
-          Using local notifications (Expo Go on SDK 53+ no longer supports remote push). Price alerts
-          deliver when the app is open or backgrounded — tap &ldquo;Re-evaluate&rdquo; to check now.
+          {isExpoGo()
+            ? 'Background checks unavailable in Expo Go. Local notifications still deliver when the app is open — tap "Re-evaluate" to check now. Background polling + remote push unlock on an EAS dev build.'
+            : getBackgroundStatus() === 'registered'
+            ? 'Background checks enabled — alerts will be re-evaluated automatically every ~15 minutes.'
+            : 'Local notifications deliver when the app is open. Tap "Re-evaluate" to check now.'}
         </Text>
       </ScrollView>
 

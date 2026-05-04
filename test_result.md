@@ -184,6 +184,21 @@ backend:
         agent: "testing"
         comment: "RE-VALIDATION of the two bug fixes (AlertIn.triggered Optional + exclude_none on PUT, DELETE deleted_count check). Ran focused 7-scenario suite in /app/backend_test.py against https://trade-suite.preview.emergentagent.com/api with testuser@options.app / Test1234!. ALL 7 PASS ✅: (1) POST AAPL {target_price:200, above, enabled:true} → 200, response.triggered=false ✅  (2) PUT with triggered=true → 200, response.triggered=true ✅ (previously silently stayed false — FIXED)  (3) GET /alerts → AAPL row shows triggered=true in list ✅ (previously false — FIXED)  (4) PUT WITHOUT triggered field {target_price:205} → 200, target_price=205.0 AND triggered still true (exclude_none correctly preserves it; confirmed both in PUT response and a follow-up GET) ✅  (5) DELETE /alerts/bogus-non-existent-id → 404 'Alert not found' ✅ (previously 200 — FIXED)  (6) DELETE real id → 200 {ok:true} ✅  (7) DELETE same id again → 404 'Alert not found' ✅. Backend supervisor logs clean (no 5xx). Both reported bugs are fully resolved."
 
+  - task: "Expo Push Token registration + remote push on alert trigger"
+    implemented: true
+    working: true
+    file: "backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Added POST/DELETE /api/auth/push-token endpoints (idempotent via $addToSet / $pull) and send_expo_push helper. PUT /api/alerts/{id} now detects triggered:false->true transition and fans out a silent remote push to Expo push API. Needs validation that no 5xx occurs when user has no/fake tokens."
+      - working: true
+        agent: "testing"
+        comment: "ALL 12 SCENARIOS PASS ✅ against https://trade-suite.preview.emergentagent.com/api with testuser@options.app/Test1234!. Push-token endpoints: (S1) POST ExponentPushToken[abc123] ios → 200 {ok:true} ✅  (S2) POST same token again (idempotent via $addToSet) → 200 {ok:true} ✅  (S3) POST ExponentPushToken[xyz999] android → 200 {ok:true} ✅  (S4) POST empty token → 400 {detail:'token is required'} ✅  (S5) DELETE ?token=abc123 → 200 {ok:true} ✅  (S6) POST without Authorization → 401 ✅  (S7) DELETE without Authorization → 401 ✅. Alert-trigger remote-push dispatch: (S8) POST /alerts AAPL 150 above enabled=true → 200, triggered=false ✅  (S9) PUT /alerts/{id} with triggered=true while user still had fake ExponentPushToken[xyz999] on their account → 200 with triggered=true (Expo send silently handled, NO 5xx) ✅  (S9b) Second PUT triggered=true on same alert → still 200 (no re-dispatch since prev.triggered already true, transition gate works) ✅  (S9c) After deleting all push tokens, created MSFT alert then PUT triggered=true with ZERO push tokens → 200 (send_expo_push short-circuits on empty tokens list) ✅  (S10) DELETE /alerts/{id} → 200 {ok:true} ✅. Backend supervisor logs confirmed clean: every call above logged as 200/400/401 — no 5xx, no tracebacks from this run (`tail /var/log/supervisor/backend.err.log` only shows historical NameError unrelated to current server.py which defines REFRESH_TOKEN_EXPIRES_DAYS at line 31). send_expo_push helper correctly catches exceptions per design. Both endpoints and the alert->push dispatch path are production-ready."
+
 test_plan:
   current_focus: []
   stuck_tasks: []
@@ -192,6 +207,8 @@ test_plan:
 
 agent_communication:
   - agent: "main"
+    message: "Added Expo push-token endpoints + remote push dispatch on alert triggered transition. Please validate POST /api/auth/push-token (idempotent), DELETE /api/auth/push-token, and that PUT /api/alerts/{id} with triggered=true does not 5xx for users with no tokens (silent skip)."
+  - agent: "main"
     message: "Jest unit tests are green (49/49). Please validate the /api/alerts CRUD endpoints end-to-end with an authenticated user: create one alert (AAPL, above, 200), list alerts, toggle enabled=false then back to true, update triggered=true, delete. Use credentials from /app/memory/test_credentials.md (register a new one if empty)."
   - agent: "testing"
     message: "Price Alerts CRUD validated end-to-end (11/12 scenarios pass). Auth + list + create + toggle enabled + delete + 404-on-bogus-PUT + 401-without-auth all work. Two non-blocking issues for main agent: (1) DELETE /api/alerts/{bogus_id} returns 200 instead of 404 (missing deleted_count check). (2) PUT /api/alerts/{id} cannot persist triggered=true because AlertIn model omits the `triggered` field — status is 200 but DB value stays False. Recommend adding a PATCH /api/alerts/{id}/triggered endpoint or an AlertUpdate model that includes triggered if the UI needs to mark alerts as fired. Backend log is clean, no 5xx."
@@ -199,3 +216,5 @@ agent_communication:
     message: "Re-validation complete — BOTH BUG FIXES VERIFIED. Focused 7-scenario suite all pass: POST returns triggered=false; PUT with triggered=true now persists (response + GET list both reflect true); PUT without triggered preserves existing true value (exclude_none works); DELETE of unknown id returns 404; DELETE of real id returns 200; re-DELETE returns 404. No regressions, backend logs clean."
   - agent: "testing"
     message: "Price Alerts UI E2E PASSED on iPhone 12 (390x844) and Galaxy S21 (360x800). Logged in as testuser@options.app, exercised the full flow on http://localhost:3000/alerts. Header testIDs (alerts-back/add/debug-toggle) all render, modal create flow with alert-symbol-input/alert-target-input/alert-direction-above/alert-confirm produces alert-card-{id}. Debug panel renders 4 rows (CURRENT $194.62 / DISTANCE +193.62 / WOULD FIRE YES / FETCHED hh:mm:ss). Re-evaluate fires '[NOTIFY] AAPL hit $1.00 Current price: $194.62 (target above)' and the card shows 'TRIGGERED'. Send Test fires '[NOTIFY] Test notification …'. Second alert (target 9999) shows WOULD FIRE 'no' and DISTANCE -9804.38 in its debug panel. Toggle, delete, empty state, modal keyboard placement (input y=529 within 844 viewport) all behave correctly. Screenshots: alerts_debug_iphone.png, alerts_triggered_iphone.png, alerts_android.png. Only console noise: expected expo-notifications push-token-on-web warning, pre-login 401, and a 'props.pointerEvents is deprecated' RN-Web warning. Backend log shows clean 200s for /api/alerts CRUD during the run. No critical issues; main agent can summarize and finish."
+  - agent: "testing"
+    message: "Expo push-token endpoints + alert-trigger remote dispatch VALIDATED. 12/12 scenarios in /app/backend_test.py pass against https://trade-suite.preview.emergentagent.com/api: POST/DELETE /api/auth/push-token idempotent (200 {ok:true}), empty token → 400 'token is required', both endpoints require auth (401 without Bearer). PUT /api/alerts/{id} with triggered=true returns 200 (not 5xx) in all three scenarios: user has a fake ExponentPushToken[xyz999], user has zero push tokens, and repeat PUT (no re-dispatch because prev.triggered=true). Backend logs show a successful POST to https://exp.host/--/api/v2/push/send 200 during the first real transition — send_expo_push helper catches failures silently as designed. Zero 5xx / zero tracebacks during the test run. Task ready to close."
