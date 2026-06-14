@@ -10,11 +10,14 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.optionsanalyzer.app",
       "infoPlist": {
-        "NSUserNotificationsUsageDescription": "Notify you when price alerts trigger"
+        "NSUserNotificationsUsageDescription": "Notify you when price alerts trigger",
+        "UIBackgroundModes": ["fetch", "remote-notification"]
       }
     },
     "android": {
+      "package": "com.optionsanalyzer.app",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#000"
@@ -53,6 +56,12 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "REPLACE_WITH_PROJECT_ID_FROM_EAS_INIT"
+      }
+    },
+    "owner": "REPLACE_WITH_YOUR_EXPO_USERNAME"
   }
 }
